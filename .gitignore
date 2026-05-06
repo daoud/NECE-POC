@@ -1,0 +1,6 @@
+.DS_Store
+models/
+models copy/
+venv/
+__pycache__/
+*.pyc

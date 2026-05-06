@@ -1,0 +1,51 @@
+{
+  "file": "0490-015-002-019.pdf",
+  "pages": {
+    "total": 14,
+    "digital": 3,
+    "scanned": 11
+  },
+  "chunking": {
+    "strategy": "hybrid (anchors + uniform sampling)",
+    "tier": 2,
+    "classification_pages": 3,
+    "metadata_pages": 2,
+    "summary_anchor_begin_chars": 3000,
+    "summary_anchor_end_chars": 1500,
+    "summary_sample_chars_per_page": 1200,
+    "summary_middle_samples": 3
+  },
+  "language": {
+    "category": "Category 2 (Arabic)",
+    "arabic_ratio": 0.971,
+    "english_ratio": 0.029
+  },
+  "classification": {
+    "category": "Policy/Procedure",
+    "confidence": 0.95,
+    "reasoning": "The document is about a research paper on the effectiveness of an educational program for promoting positive thinking as a starting point to improve self-esteem among teenagers."
+  },
+  "summary": "ملخص:\n\nالعنوان: \"مجلة البحث العلمى فى التربية\" العدد الخامس عشر لسنة 2014\n\nالموضوع: فاعلية برنامج ارشادي لتنمية التفكير الايجابي كمدخل لتحسين مستوى تقدير الذات لدى مجموعة من المراهقين.\n\nالنقاط الرئيسية:\n- تحليل الدراسة حول فعالية برنامج تدريبي لمهارات التفكير الايجابي وتأثيره على تنمية بعض الخصائص النفسية والعقلية لدى الأطفال.\n- تقييم البرنامج في تنمية التفكير الايجابي للطفلين من قبل الباحثة باستخدام مقياس مهارات التفكير الايجابي المصور ومقياس الخصائص النفسية المصورء.\n\nالإشارات:\n- الدراسة تهدف إلى تحسين مستوى تقدير الذات لدى الأطفال من خلال تنمية التفكير الايجابي.\n- البرنامج يشمل تعليمات في مهارات التفكير الايجابي وتأثيره على بعض الخصائص النفسية والعقلية للطفلين.",
+  "metadata_pdf": {
+    "pdf_title": "فاعلية برنامج إرشادى لتنمية التفكير الإيجابى كمدخل لتحسين مستوى تقدير الذات لدى مجموعة من المراهقين  ",
+    "pdf_author": "أحمد، سناء فراج عثمان",
+    "pdf_subject": "علم النفس، التفكير الإيجابى، تقدير الذات، المراهقة",
+    "pdf_creator": "AlMandumah",
+    "pdf_creation_date": "D:20250204211133+03'00'",
+    "pdf_modification_date": "D:20250204211133+03'00'"
+  },
+  "metadata_llm": {
+    "title": "فاعلية برنامج إرشادى لتنمية التفكير الإيجابى كمدخل لتحسين مستوى تقدير الذات لدى مجموعة من المراهقين  ",
+    "author": "أحمد، سناء فراج عثمان",
+    "organization": "",
+    "date": "",
+    "date_hijri": "",
+    "topic": "Education",
+    "document_type": "report",
+    "reference_number": "",
+    "key_entities": [
+      "Arabic",
+      "Mandumah"
+    ]
+  }
+}

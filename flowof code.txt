@@ -1,0 +1,172 @@
+tep 1 — Page Analysis (Digital vs Scanned detection)                                                     
+                                                                                                            
+  For every page in the PDF, the code checks:
+  - If the page has more than 30 characters of real text → mark it as Digital (text can be extracted        
+  directly)                                                                                                 
+  - If the page has fewer than 30 characters but has images → mark it as Scanned (needs OCR)                
+  - If neither → also treated as Scanned                                                                    
+                                                                                                            
+  Example: A 14-page PDF where all pages have text → 14 Digital, 0 Scanned.
+                                                                                                            
+  ---             
+  Step 2 — Text Extraction                                                                                  
+                  
+  Two paths depending on page type:
+
+  - Digital pages → text is pulled directly using PyMuPDF (fitz)                                            
+  - Scanned pages → page is converted to an image at 200 DPI using pdf2image, then OCR is run using
+  Tesseract with Arabic+English language pack (ara+eng)                                                     
+                  
+  Result: a list of text strings, one per page (page_texts).                                                
+                  
+  ---                                                                                                       
+  Step 3 — Text Normalization (per page)
+                                        
+  Each page's text is cleaned:
+  - Collapse 3+ blank lines into 2                                                                          
+  - Collapse multiple spaces into 1                                                                         
+  - Arabic normalization: different forms of Alef (آ إ أ) → unified to ا                                    
+  - Remove zero-width invisible characters (\u200b, \ufeff, etc.)                                           
+  - Remove any characters that are not Arabic, Latin, digits, or common punctuation                         
+  - Fix common OCR errors (e.g. | → l, letter O confused with 0)                                            
+                                                                                                            
+  ---                                                                                                       
+  Step 4 — Language Detection                                                                               
+                                                                                                            
+  Counts Arabic characters (\u0600–\u06FF) vs Latin characters (a-z A-Z) across the full document text.
+                                                                                                            
+  ┌───────────────┬───────────────────────────────────┐                                                     
+  │   Condition   │             Category              │                                                     
+  ├───────────────┼───────────────────────────────────┤                                                     
+  │ Arabic > 85%  │ Category 2 (Arabic)               │
+  ├───────────────┼───────────────────────────────────┤
+  │ Latin > 85%   │ Category 1 (English)              │                                                     
+  ├───────────────┼───────────────────────────────────┤
+  │ Neither > 85% │ Category 3 (Mixed Arabic+English) │                                                     
+  └───────────────┴───────────────────────────────────┘                                                     
+   
+  ---                                                                                                       
+  Step 5 — Chunking Strategy (how text is sliced before sending to LLM)
+                                                                                                            
+  Condition: Document has 5 pages or fewer
+  → Send the full document text (capped at 12,000 chars). No segmentation needed.                           
+                                                                                                            
+  Condition: Document has more than 5 pages                                                                 
+  → Use 3-Segment Sampling to cover the whole document without exceeding the LLM context limit:             
+                                                                                                            
+  ┌───────────┬─────────────────────────┬───────────┐
+  │  Segment  │       Pages Used        │ Max Chars │                                                       
+  ├───────────┼─────────────────────────┼───────────┤
+  │ Beginning │ First 20% of pages      │ 4,000     │
+  ├───────────┼─────────────────────────┼───────────┤
+  │ Middle    │ Pages around the center │ 4,000     │                                                       
+  ├───────────┼─────────────────────────┼───────────┤                                                       
+  │ End       │ Last 20% of pages       │ 4,000     │                                                       
+  └───────────┴─────────────────────────┴───────────┘                                                       
+                  
+  Different tasks use different slices:                                                                     
+  - Classification → first 3 pages + last page (document type is usually signaled early/late)
+  - Metadata → first 2 pages only (title, author, date are on page 1-2)                                     
+  - Summarization → the full 3-segment sample above                    
+                                                                                                            
+  ---                                                                                                       
+  Step 6 — Load the LLM                                                                                     
+                                                                                                            
+  Loads the quantized Qwen2-1.5B model (qwen2-1_5b-instruct-q4_k_m.gguf) using llama-cpp-python:
+  - Context window: 8,192 tokens                                                                            
+  - 4 CPU threads, no GPU       
+  - This happens once and the same loaded model is reused for all 3 LLM tasks                               
+                                                                                                            
+  ---                                                                                                       
+  Step 7 — Classification (LLM call #1)                                                                     
+                                                                                                            
+  Sends the first 3 pages + last page to the LLM.
+                                                                                                            
+  Prompt instructs the model to return a JSON like:                                                         
+  {"category": "Academic/Research", "confidence": 0.95, "reasoning": "..."}
+                                                                                                            
+  Possible categories: Legal, Financial, Technical, HR, Government, Medical, Academic, Correspondence,      
+  Report, Policy, Other.                                                                                    
+                                                                                                            
+  The JSON is extracted from the response using regex (safe parsing in case the model adds extra text around
+   it).           
+                                                                                                            
+  ---             
+  Step 8 — Summarization (LLM call #2)
+                                      
+  Sends the 3-segment text to the LLM.
+                                                                                                            
+  Language condition applied here:
+                                                                                                            
+  ┌──────────────────────┬─────────────────────────────────────────────────┐                                
+  │  Detected Language   │               Summary Written In                │
+  ├──────────────────────┼─────────────────────────────────────────────────┤                                
+  │ Category 2 (Arabic)  │ Arabic only — instruction repeated 3× in prompt │
+  ├──────────────────────┼─────────────────────────────────────────────────┤
+  │ Category 1 (English) │ English only                                    │                                
+  ├──────────────────────┼─────────────────────────────────────────────────┤
+  │ Category 3 (Mixed)   │ Both languages                                  │                                
+  └──────────────────────┴─────────────────────────────────────────────────┘
+
+  The Arabic instruction is placed at the very start of the system prompt, inside the rules, and again at   
+  the start and end of the user prompt — this repetition is necessary because the 1.5B model is small and
+  needs strong reinforcement to stay in Arabic.                                                             
+                  
+  ---
+  Step 9 — Metadata Extraction (LLM call #3)
+                                            
+  Two sources are merged:
+                                                                                                            
+  Source A — Embedded PDF metadata (extracted directly from the file, no LLM):                              
+  - Title, Author, Subject, Creator, Creation Date, Modification Date                                       
+                                                                                                            
+  Source B — LLM extraction (from first 2 pages):
+  - Topic (5-10 words in document language)                                                                 
+  - Document type (report / research / letter / contract / memo / policy / other)                           
+  - Key entities (people, organizations, places)                                                            
+                                                                                                            
+  LLM is only asked for fields that can't be read directly from the PDF. The two sources are merged into one
+   final metadata object.                                                                                   
+                                                                                                            
+  ---                                                                                                       
+  Step 10 — Output
+                  
+  Results are printed to the terminal and saved as a JSON file next to the input PDF (e.g.
+  input/0490-015-002-019_results.json).                                                                     
+   
+  The JSON contains:                                                                                        
+  file → filename 
+  pages → total / digital / scanned counts                                                                  
+  chunking → strategy used                
+  language → category + ratios                                                                              
+  classification → category + confidence + reasoning
+  summary → full summary text                                                                               
+  metadata_pdf → embedded PDF fields
+  metadata_llm → LLM-extracted fields                                                                       
+                  
+  ---                                                                                                       
+  Visual Summary  
+                                                                                                            
+  PDF File
+     │                                                                                                      
+     ├─ Step 1: Analyze pages → Digital or Scanned?
+     ├─ Step 2: Extract text (direct or OCR)                                                                
+     ├─ Step 3: Normalize text (per page)                                                                   
+     ├─ Step 4: Detect language (Arabic / English / Mixed)                                                  
+     ├─ Step 5: Choose chunking strategy (full doc or 3-segment)                                            
+     ├─ Step 6: Load LLM (Qwen2-1.5B, CPU)                                                                  
+     ├─ Step 7: LLM call #1 → Classification                                                                
+     ├─ Step 8: LLM call #2 → Summary (language-aware)                                                      
+     ├─ Step 9: LLM call #3 → Metadata (merged with PDF metadata)                                           
+     └─ Step 10: Save results to JSON
+                                                                                                            
+✻ Churned for 43s                     
+                                                                                                            
+※ recap: Building a local document intelligence tool that processes Arabic and English PDFs. Just explained 
+  the full code workflow. No pending action needed unless the user wants changes. (disable recaps in 
+  /config)                                                                                                  
+                 
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯                                                                                                           
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts                                                                                         

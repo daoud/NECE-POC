@@ -1,0 +1,194 @@
+Document Intelligence POC v2.0 — Updated Step-by-Step Workflow
+================================================================
+
+Entry Point
+-----------
+When you run: python3 poc.py input/somefile.pdf
+
+- If a path is given as argument → use that file directly
+- If no argument given → auto-scan the ./input/ folder and pick the first .pdf found
+
+
+Step 1 — Page Analysis (Digital vs Scanned detection)
+------------------------------------------------------
+Opens the PDF with PyMuPDF and checks every page:
+
+- If the page has more than 30 characters of extractable text → mark as Digital
+- If fewer than 30 characters but has embedded images → mark as Scanned
+- If neither → also marked as Scanned
+
+Example from the English run: 14 pages → 14 Digital, 0 Scanned
+Example from the Arabic run:  14 pages → 3 Digital, 11 Scanned
+
+
+Step 2 — Text Extraction (two paths)
+-------------------------------------
+Digital pages → text pulled directly via PyMuPDF, fast and clean.
+
+Scanned pages → each page is:
+  1. Converted to an image at 200 DPI using pdf2image (needs Poppler)
+  2. Passed through Tesseract OCR with the ara+eng language pack
+  3. OCR text is stored for that page
+
+Result: a list page_texts — one text string per page, in page order.
+
+
+Step 3 — Text Normalization (applied per page)
+-----------------------------------------------
+Each page's text is cleaned independently:
+
+  What is fixed                          How
+  -------------------------------------  ------------------------------------
+  Multiple blank lines                   Collapsed to max 2
+  Multiple spaces                        Collapsed to 1
+  Arabic Alef variants (أ إ آ)           Unified to ا
+  Invisible characters (​, ﻿)  Removed
+  Non-Arabic/Latin/punctuation chars     Stripped
+  OCR error | → l                        Replaced
+  Letter O confused with digit 0         Fixed
+
+
+Step 4 — Language Detection
+----------------------------
+Counts Arabic Unicode chars (U+0600–U+06FF) vs Latin chars (a-z A-Z)
+across all pages combined.
+
+  Condition          Category assigned
+  -----------------  ------------------------------
+  Arabic > 85%       Category 2 (Arabic)
+  Latin  > 85%       Category 1 (English)
+  Neither > 85%      Category 3 (Mixed Arabic+English)
+
+English run → Category 1 (English) — 100% Latin
+Arabic run  → Category 2 (Arabic)  — 97.1% Arabic
+
+
+Step 5 — Hybrid Chunking Strategy
+-----------------------------------
+Decides which pages and how many characters to send to the LLM.
+Three tiers based on document size:
+
+Tier 1 — Small doc (5 pages or fewer)
+  - Send full document text, no sampling
+  - Capped at ~9,700 chars total
+
+Tier 2 — Medium doc (6–20 pages)   ← both test docs hit this
+  - Fixed anchor begin : pages 1–2, always included, up to 3,000 chars
+  - Uniform middle sampling: 3 pages at equal intervals across pages 3 to (last-1)
+  - Fixed anchor end   : last page, always included, up to 1,500 chars
+
+  Example — 14-page doc:
+    Middle pages available: pages 3–13 (11 pages)
+    3 samples at equal intervals → picks pages 3, 8, 13
+    Each sample capped at 1,200 chars
+
+Tier 3 — Large doc (more than 20 pages)
+  - Same anchor logic (pages 1–2 + last page)
+  - 5 uniform middle samples instead of 3
+  - Each sample still capped at 1,200 chars
+
+Different tasks use different slices:
+
+  Task                   Pages Used
+  ---------------------  -------------------------------------------
+  Classification         First 3 pages + last page
+  Metadata extraction    First 2 pages only
+  Summarization          Hybrid tier result (anchors + uniform samples)
+
+
+Step 6 — Load the LLM
+-----------------------
+Loads the quantized Qwen2-1.5B model (qwen2-1_5b-instruct-q4_k_m.gguf)
+via llama-cpp-python:
+  - Context window : 8,192 tokens
+  - CPU threads    : 4
+  - GPU layers     : 0 (CPU only)
+  - Loaded once, then reused for all 3 LLM calls below
+
+
+Step 7 — Classification (LLM call #1)
+---------------------------------------
+Sends first 3 pages + last page to the LLM.
+Prompt asks for a JSON response in this exact format:
+  {"category": "Academic/Research", "confidence": 0.95, "reasoning": "..."}
+
+Possible categories:
+  Legal/Contract, Financial/Accounting, Technical/Engineering,
+  HR/Administrative, Government/Regulatory, Medical/Healthcare,
+  Academic/Research, Correspondence/Letter, Report/Analysis,
+  Policy/Procedure, Other
+
+Response is parsed with a regex JSON extractor (handles cases where
+the model adds extra text around the JSON).
+
+
+Step 8 — Summarization (LLM call #2)
+--------------------------------------
+Sends the hybrid-chunked text (anchors + sampled middle pages) to the LLM.
+
+Language condition applied here:
+
+  Detected Language          What happens in the prompt
+  -------------------------  ---------------------------------------------------
+  Category 2 (Arabic)        Arabic instruction placed at the very TOP of system
+                             prompt, repeated in the rules, and added at start
+                             and end of user prompt in Arabic script:
+                             اكتب الملخص باللغة العربية فقط
+  Category 1 (English)       "Write the summary in English only."
+  Category 3 (Mixed)         "Write the summary in both Arabic and English."
+
+The triple repetition is intentional — the 1.5B model needs strong
+reinforcement to stay in the correct language.
+
+
+Step 9 — Metadata Extraction (LLM call #3)
+--------------------------------------------
+Two sources are merged:
+
+Source A — Embedded PDF metadata (no LLM, read directly from the file):
+  - Title, Author, Subject, Creator, Creation Date, Modification Date
+
+Source B — LLM extraction (from first 2 pages only):
+  - Topic (5–10 words in the document's language)
+  - Document type (report / research / letter / contract / memo / policy / other)
+  - Key entities (people, organizations, place names)
+
+The LLM is only asked for the 3 fields that cannot be read from the PDF
+header. Both sources are merged into one final metadata object.
+
+
+Step 10 — Output
+-----------------
+Results printed to terminal and saved as a JSON file next to the input PDF.
+Example: input/LLM-Ideas-Working-Paper_results.json
+
+JSON structure:
+  file           → filename
+  pages          → total / digital / scanned counts
+  chunking       → tier used, anchor char budgets, sample count
+  language       → category + arabic/english ratios
+  classification → category + confidence + reasoning
+  summary        → full summary text (in document's language)
+  metadata_pdf   → embedded PDF fields
+  metadata_llm   → LLM-extracted fields
+
+
+Visual Summary
+--------------
+PDF File
+   |
+   |-- Step 1: Analyze each page → Digital or Scanned?
+   |-- Step 2: Extract text (direct for digital, OCR for scanned)
+   |-- Step 3: Normalize text per page (clean Arabic + English)
+   |-- Step 4: Detect language → Arabic / English / Mixed
+   |
+   |-- Step 5: Hybrid Chunking Strategy
+   |            |-- Tier 1 (<=5 pages)   → full text
+   |            |-- Tier 2 (6-20 pages)  → anchors + 3 uniform samples
+   |            +-- Tier 3 (>20 pages)   → anchors + 5 uniform samples
+   |
+   |-- Step 6: Load LLM (Qwen2-1.5B, CPU, loaded once)
+   |-- Step 7: LLM call #1 → Classification (first 3 + last page)
+   |-- Step 8: LLM call #2 → Summary (hybrid chunks, language-aware)
+   |-- Step 9: LLM call #3 → Metadata (first 2 pages + PDF header)
+   +-- Step 10: Save results to JSON
